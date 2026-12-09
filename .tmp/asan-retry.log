@@ -1,0 +1,26 @@
+== solver selftest ==
+analytic concentric G(Q=1) = 12.462047825544
+analytic Q(G=1)            = 0.080243633631
+concentric N= 64  G_num=12.462282732185  relerr=1.8850e-05  cg_it=63  resid=1.3148e-14
+concentric N=128  G_num=1.246210656809e+01  relerr=4.7137e-06  cg_it=129  resid=1.0542e-14
+concentric N=256  G_num=1.246206251218e+01  relerr=1.1785e-06  cg_it=385  resid=9.4288e-14
+  [PASS] 同心 N=128 压降对解析解相对误差 < 1%
+  [PASS] 同心 N=128 误差小于 N=64 误差
+    err64=1.8850e-05 err128=4.7137e-06 err256=1.1785e-06
+  [PASS] 同心 N=256 误差小于 N=128 误差（二阶收敛）
+e=+0.45: G=11.0365857568  leftPeak=1.3376843467  rightPeak=0.0324809657  narrow=right
+e=-0.45: G=11.0365857568  leftPeak=0.0324809657  rightPeak=1.3376843467  narrow=left
+  [PASS] 偏移反号压降相对差 <= 1%（实测 0）
+  [PASS] e=+0.45 窄侧判定为右侧
+  [PASS] e=-0.45 窄侧判定为左侧
+  [PASS] e=+0.45 窄侧(右)峰速低于宽侧(左)
+  [PASS] e=-0.45 窄侧(左)峰速低于宽侧(右)
+  [PASS] 流量积分与目标一致（缩放构造，误差 < 1e-12）
+mirror max|dx| wide=0.000e+00 relV=0.000e+00 | narrow max|dx|=0.000e+00 relV=0.000e+00
+  [PASS] 反号剖面左右镜像（速度相对差 < 1e-8）
+  [PASS] 镜像剖面 x 坐标严格对称（< 1e-10）
+e=+0.45 conductance convergence vs N=512: N64=8.7365e-05 N128=2.0733e-05 N256=4.1431e-06
+  [PASS] e=+0.45 N=256 压降相对 N=512 收敛差 < 5e-4
+  [PASS] 偏心 N=128 收敛误差小于 N=64
+  [PASS] 同进程重复求解 256 工况结果逐位一致
+SELFTEST_OK

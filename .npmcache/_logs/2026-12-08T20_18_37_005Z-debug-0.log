@@ -1,0 +1,30 @@
+0 verbose cli /usr/local/bin/node /usr/local/bin/npm
+1 info using npm@10.9.9
+2 info using node@v22.23.4
+3 silly config load:file:/usr/local/lib/node_modules/npm/npmrc
+4 silly config load:file:/workspace/.uicheck/.npmrc
+5 silly config load:file:/workspace/.npmhome/.npmrc
+6 silly config load:file:/workspace/.uicheck/etc/npmrc
+7 verbose title npm install yaml@2
+8 verbose argv "install" "--prefix" "/workspace/.uicheck" "yaml@2" "--no-audit" "--no-fund" "--cache" "/workspace/.npmcache"
+9 verbose logfile logs-max:10 dir:/workspace/.npmcache/_logs/2026-12-08T20_18_37_005Z-
+10 verbose logfile /workspace/.npmcache/_logs/2026-12-08T20_18_37_005Z-debug-0.log
+11 silly logfile done cleaning log files
+12 silly packumentCache heap:549453824 maxSize:137363456 maxEntrySize:68681728
+13 silly idealTree buildDeps
+14 silly fetch manifest yaml@2
+15 silly packumentCache full:https://registry.npmjs.org/yaml cache-miss
+16 http fetch GET 200 https://registry.npmjs.org/yaml 885ms (cache miss)
+17 silly packumentCache full:https://registry.npmjs.org/yaml set size:undefined disposed:false
+18 silly placeDep ROOT yaml@2.9.1 OK for:  want: 2
+19 silly reify moves {}
+20 http cache yaml@https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz 0ms (cache hit)
+21 silly tarball no local data for yaml@https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz. Extracting by manifest.
+22 http fetch GET 200 https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz 475ms (cache miss)
+23 silly ADD node_modules/yaml
+24 verbose cwd /workspace/.uicheck
+25 verbose os Linux 6.8.0-147-generic
+26 verbose node v22.23.4
+27 verbose npm  v10.9.9
+28 verbose exit 0
+29 info ok

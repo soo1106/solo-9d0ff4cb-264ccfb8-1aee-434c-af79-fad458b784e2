@@ -1,0 +1,19 @@
+# 构建产物
+/build/
+*.o
+*.obj
+
+# 本地 Python 依赖与临时目录（本机无 pip/root 时安装在工作区大盘）
+/.localpylibs/
+/.pipcache/
+/.tmp/
+/.uicheck/
+/.npmcache/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 编辑器/系统
+.DS_Store
+*.swp

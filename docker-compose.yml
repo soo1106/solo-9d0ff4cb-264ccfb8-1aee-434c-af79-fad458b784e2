@@ -1,0 +1,14 @@
+services:
+  casing-flush-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: casing-flush-solver:latest
+    container_name: casing-flush-web
+    ports:
+      # 宿主 5000 -> 容器 5000；浏览器访问 http://localhost:5000
+      - "5000:5000"
+    environment:
+      SOLVER_BIN: /app/solver/solver
+      SOLVER_TIMEOUT: "60"
+    restart: unless-stopped

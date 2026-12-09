@@ -1,0 +1,10 @@
+.git
+.gitignore
+build/
+.tmp/
+.pipcache/
+.localpylibs/
+**__pycache__/
+*.pyc
+tests/
+README.md
