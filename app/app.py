@@ -38,6 +38,10 @@ OFFSET_MIN, OFFSET_MAX = -0.45, 0.45
 FLOW_MIN, FLOW_MAX = 0.5, 2.0
 GRID_CHOICES = (64, 128, 256)
 
+# 两段调温试算的输入域（见 /api/thermal/solve）
+LEN_MIN, LEN_MAX = 0.01, 50.0
+WALL_MIN, WALL_MAX = 0.0, 1.0
+
 # 附在页面上的三组样例：流量均为 1，同心 + 左右极限偏心
 SAMPLES = [
     {
@@ -60,6 +64,21 @@ SAMPLES = [
         "desc": "偏移 +0.45 · 流量 1（内管贴右）",
         "offset": 0.45,
         "flow": 1.0,
+    },
+]
+
+# 附在页面上的调温样例（见 /api/thermal/solve）
+THERMAL_SAMPLES = [
+    {
+        "id": "thermal-reference",
+        "title": "两段调温样例",
+        "desc": "流量 1 · 长 2 / 0.01 · 外壁 1 / 0 · 上限 0.7",
+        "flow": 1.0,
+        "length1": 2.0,
+        "length2": 0.01,
+        "wall1": 1.0,
+        "wall2": 0.0,
+        "limit": 0.7,
     },
 ]
 
@@ -118,6 +137,76 @@ def validate_payload(data):
     return offset, flow, grid
 
 
+def _as_grid(value):
+    """把网格字段严格转为 64/128/256。"""
+    if isinstance(value, bool):
+        raise ValueError("网格档无效：只能是 64、128 或 256")
+    if isinstance(value, int):
+        grid = value
+    elif isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        grid = int(value)
+    else:
+        raise ValueError("网格档无效：只能是 64、128 或 256")
+    if grid not in GRID_CHOICES:
+        raise ValueError(f"径向格数只能是 64、128 或 256，收到 {grid}")
+    return grid
+
+
+def validate_thermal_payload(data):
+    """两段调温试算输入校验；返回 dict 或抛出 ValueError（中文消息）。"""
+    if not isinstance(data, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+
+    required = ("flow", "length1", "length2", "wall1", "wall2", "limit", "grid")
+    missing = [name for name in required if name not in data]
+    if missing:
+        raise ValueError(
+            "缺少参数：需要 flow（无量纲流量）、length1/length2（两段长度）、"
+            "wall1/wall2（两段外壁恒温值）、limit（耐温上限）、grid（径向格数）"
+        )
+
+    flow = _as_finite_number(data["flow"], "无量纲流量")
+    length1 = _as_finite_number(data["length1"], "第一段长度")
+    length2 = _as_finite_number(data["length2"], "第二段长度")
+    wall1 = _as_finite_number(data["wall1"], "第一段外壁恒温值")
+    wall2 = _as_finite_number(data["wall2"], "第二段外壁恒温值")
+    limit = _as_finite_number(data["limit"], "耐温上限")
+    grid = _as_grid(data["grid"])
+
+    if flow < FLOW_MIN or flow > FLOW_MAX:
+        raise ValueError(
+            f"无量纲流量越界：{flow:g} 不在允许范围 [{FLOW_MIN:g}, {FLOW_MAX:g}] 内；"
+            "请改回合法值后重新试算"
+        )
+    for name, val in (("第一段长度", length1), ("第二段长度", length2)):
+        if val < LEN_MIN or val > LEN_MAX:
+            raise ValueError(
+                f"{name}越界：{val:g} 不在允许范围 [{LEN_MIN:g}, {LEN_MAX:g}] 内；"
+                "请改回合法值后重新试算"
+            )
+    for name, val in (("第一段外壁恒温值", wall1), ("第二段外壁恒温值", wall2)):
+        if val < WALL_MIN or val > WALL_MAX:
+            raise ValueError(
+                f"{name}越界：{val:g} 不在允许范围 [{WALL_MIN:g}, {WALL_MAX:g}] 内；"
+                "请改回合法值后重新试算"
+            )
+    if limit < WALL_MIN or limit > WALL_MAX:
+        raise ValueError(
+            f"耐温上限越界：{limit:g} 不在允许范围 [{WALL_MIN:g}, {WALL_MAX:g}] 内；"
+            "请改回合法值后重新试算"
+        )
+
+    return {
+        "flow": flow,
+        "length1": length1,
+        "length2": length2,
+        "wall1": wall1,
+        "wall2": wall2,
+        "limit": limit,
+        "grid": grid,
+    }
+
+
 def run_solver(offset: float, flow: float, grid: int) -> dict:
     """调用 C++ 求解器并解析其 JSON 输出。"""
     if not os.path.exists(SOLVER_BIN):
@@ -130,6 +219,30 @@ def run_solver(offset: float, flow: float, grid: int) -> dict:
         "--grid", str(grid),
         "--json",
     ]
+    return _run_solver_cmd(cmd)
+
+
+def run_thermal_solver(params: dict) -> dict:
+    """调用 C++ 求解器的两段调温模式并解析 JSON。"""
+    if not os.path.exists(SOLVER_BIN):
+        raise FileNotFoundError(f"求解器可执行文件不存在：{SOLVER_BIN}")
+
+    cmd = [
+        SOLVER_BIN,
+        "--thermal",
+        "--flow", repr(params["flow"]),
+        "--length1", repr(params["length1"]),
+        "--length2", repr(params["length2"]),
+        "--wall1", repr(params["wall1"]),
+        "--wall2", repr(params["wall2"]),
+        "--limit", repr(params["limit"]),
+        "--grid", str(params["grid"]),
+        "--json",
+    ]
+    return _run_solver_cmd(cmd)
+
+
+def _run_solver_cmd(cmd):
     try:
         proc = subprocess.run(
             cmd,
@@ -159,7 +272,9 @@ def run_solver(offset: float, flow: float, grid: int) -> dict:
 
 @app.route("/")
 def index():
-    return render_template("index.html", samples=SAMPLES)
+    return render_template(
+        "index.html", samples=SAMPLES, thermal_samples=THERMAL_SAMPLES
+    )
 
 
 @app.route("/api/meta", methods=["GET"])
@@ -172,12 +287,21 @@ def api_meta():
                 "flow": {"min": FLOW_MIN, "max": FLOW_MAX},
                 "grid": list(GRID_CHOICES),
             },
+            "thermal_limits": {
+                "flow": {"min": FLOW_MIN, "max": FLOW_MAX},
+                "length": {"min": LEN_MIN, "max": LEN_MAX},
+                "wall": {"min": WALL_MIN, "max": WALL_MAX},
+                "limit": {"min": WALL_MIN, "max": WALL_MAX},
+                "grid": list(GRID_CHOICES),
+            },
             "physics": {
                 "outer_radius": 1.0,
                 "inner_radius": 0.4,
                 "viscosity": 1.0,
+                "thermal_diffusivity": 0.01,
             },
             "samples": SAMPLES,
+            "thermal_samples": THERMAL_SAMPLES,
             "solver_bin": SOLVER_BIN,
         }
     )
@@ -202,6 +326,32 @@ def api_solve():
         return _error(str(exc), 502)
 
     return jsonify(result)
+
+
+@app.route("/api/thermal/solve", methods=["POST"])
+def api_thermal_solve():
+    try:
+        payload = request.get_json(silent=True)
+        params = validate_thermal_payload(payload)
+    except ValueError as exc:
+        # 越界/格式错误：只报错，不产生求解结果
+        return _error(str(exc), 400)
+
+    try:
+        result = run_thermal_solver(params)
+    except FileNotFoundError as exc:
+        app.logger.error("solver missing: %s", exc)
+        return _error(str(exc), 500)
+    except (RuntimeError, subprocess.SubprocessError) as exc:
+        app.logger.error("thermal solver failed: %s", exc)
+        return _error(str(exc), 502)
+
+    return jsonify(result)
+
+
+@app.route("/api/thermal/samples", methods=["GET"])
+def api_thermal_samples():
+    return jsonify({"ok": True, "samples": THERMAL_SAMPLES})
 
 
 @app.route("/api/samples", methods=["GET"])

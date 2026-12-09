@@ -164,6 +164,147 @@
     </section>
   </main>
 
+  <!-- ===================== 两段调温试算 ===================== -->
+  <section class="layout thermal-layout" aria-label="两段调温试算">
+    <section class="panel controls-card thermal-controls">
+      <h2 class="card-title">两段调温 · 试算参数</h2>
+      <p class="thermal-intro">
+        同心环空充分发展层流（外半径 1、内半径 0.4），入口温度为 0，内壁绝热，
+        热扩散率 0.01，忽略轴向导热。第一段末端径向温度分布即第二段入口条件。
+      </p>
+
+      <div class="field">
+        <div class="field-head">
+          <label for="th-flow-number">无量纲流量 Q（0.5～2）</label>
+          <div class="num-wrap">
+            <input id="th-flow-number" type="number" step="0.01" min="0.5" max="2"
+                   value="1" inputmode="decimal">
+          </div>
+        </div>
+        <input id="th-flow-range" class="range" type="range" min="0.5" max="2" step="0.01" value="1">
+        <div class="range-ticks"><span>0.5</span><span>1.0</span><span>2.0</span></div>
+      </div>
+
+      <div class="field th-two-col">
+        <div class="field-head"><label for="th-len1-number">第一段长度 L1（0.01～50）</label></div>
+        <div class="num-wrap">
+          <input id="th-len1-number" type="number" step="0.01" min="0.01" max="50"
+                 value="2" inputmode="decimal">
+        </div>
+      </div>
+
+      <div class="field th-two-col">
+        <div class="field-head"><label for="th-len2-number">第二段长度 L2（0.01～50）</label></div>
+        <div class="num-wrap">
+          <input id="th-len2-number" type="number" step="0.01" min="0.01" max="50"
+                 value="0.01" inputmode="decimal">
+        </div>
+      </div>
+
+      <div class="field th-two-col">
+        <div class="field-head"><label for="th-wall1-number">第一段外壁恒温（0～1）</label></div>
+        <div class="num-wrap">
+          <input id="th-wall1-number" type="number" step="0.01" min="0" max="1"
+                 value="1" inputmode="decimal">
+        </div>
+      </div>
+
+      <div class="field th-two-col">
+        <div class="field-head"><label for="th-wall2-number">第二段外壁恒温（0～1）</label></div>
+        <div class="num-wrap">
+          <input id="th-wall2-number" type="number" step="0.01" min="0" max="1"
+                 value="0" inputmode="decimal">
+        </div>
+      </div>
+
+      <div class="field th-two-col">
+        <div class="field-head"><label for="th-limit-number">耐温上限（0～1）</label></div>
+        <div class="num-wrap">
+          <input id="th-limit-number" type="number" step="0.01" min="0" max="1"
+                 value="0.7" inputmode="decimal">
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-head"><label>径向格数</label></div>
+        <div class="segmented" id="th-grid-group" role="radiogroup" aria-label="径向格数">
+          <button type="button" class="seg-btn th-grid-btn" data-grid="64" role="radio" aria-checked="false">64</button>
+          <button type="button" class="seg-btn th-grid-btn is-active" data-grid="128" role="radio" aria-checked="true">128</button>
+          <button type="button" class="seg-btn th-grid-btn" data-grid="256" role="radio" aria-checked="false">256</button>
+        </div>
+        <p class="hint">径向一维有限体积 + 轴向二阶 BDF2 推进；256 格用于高精度核验。</p>
+      </div>
+
+      <button id="th-compute-btn" class="primary-btn" type="button">
+        <span class="btn-label">开始调温试算</span>
+        <span class="btn-spinner" aria-hidden="true"></span>
+      </button>
+
+      <div id="th-error-banner" class="error-banner" role="alert" hidden></div>
+
+      <div class="samples">
+        <h3 class="samples-title">调温样例（点击即按当前径向格数试算）</h3>
+        <div class="sample-list">
+          {% for s in thermal_samples %}
+          <button type="button" class="sample-btn th-sample-btn"
+                  data-flow="{{ s.flow }}" data-length1="{{ s.length1 }}" data-length2="{{ s.length2 }}"
+                  data-wall1="{{ s.wall1 }}" data-wall2="{{ s.wall2 }}" data-limit="{{ s.limit }}"
+                  data-id="{{ s.id }}">
+            <span class="sample-name">{{ s.title }}</span>
+            <span class="sample-desc">{{ s.desc }}</span>
+          </button>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+
+    <section class="results" aria-live="polite">
+      <div class="kpi-grid th-kpi-grid">
+        <article class="kpi kpi-heat">
+          <div class="kpi-label">出口流量加权均温</div>
+          <div class="kpi-value"><span id="th-kpi-mean">—</span></div>
+          <div class="kpi-sub">面积加权均温 <span id="th-kpi-mean-area">—</span></div>
+        </article>
+        <article class="kpi">
+          <div class="kpi-label">超过耐温上限的流量占比</div>
+          <div class="kpi-value"><span id="th-kpi-over">—</span></div>
+          <div class="kpi-sub">上限 <span id="th-kpi-limit">0.7</span> · 出口峰值 <span id="th-kpi-max">—</span></div>
+        </article>
+        <article class="kpi">
+          <div class="kpi-label">轴向推进步数</div>
+          <div class="kpi-value kpi-status"><span id="th-kpi-steps">—</span></div>
+          <div class="kpi-sub" id="th-kpi-solver">C++ 求解器 · 一维径向</div>
+        </article>
+      </div>
+
+      <div class="card chart-card">
+        <div class="card-head">
+          <h2 class="card-title">出口径向温度分布 T(r)</h2>
+          <div class="legend">
+            <span class="legend-item"><i class="dot dot-heat"></i>出口温度</span>
+            <span class="legend-item"><i class="dot dot-interface"></i>第一段末端（第二段入口）</span>
+            <span class="legend-item"><i class="dot dot-limit"></i>耐温上限</span>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="th-chart" role="img" aria-label="出口径向温度分布图"></canvas>
+          <div id="th-chart-empty" class="chart-empty">设置参数后点击「开始调温试算」</div>
+        </div>
+      </div>
+
+      <div class="card notes-card">
+        <h2 class="card-title">调温模型说明</h2>
+        <ul class="notes">
+          <li>能量方程：<code>u(r) ∂T/∂z = α (1/r) ∂/∂r(r ∂T/∂r)</code>，<code>α = 0.01</code>，忽略轴向导热。</li>
+          <li>速度沿用同心环空充分发展层流解析剖面，按无量纲流量标定；内壁零热通量，外壁每段恒温。</li>
+          <li>径向一维有限体积二阶离散；轴向首步隐式 Euler、随后二阶 BDF2，每步三对角求解，固定步长与固定顺序保证确定性。</li>
+          <li>第一段末端径向温度分布作为第二段入口条件；出口统计为流量加权均温与超温流量占比。</li>
+          <li>越界输入只提示错误，改回合法值即可再次试算。</li>
+        </ul>
+      </div>
+    </section>
+  </section>
+
   <footer class="footer">
     <span>套管冲洗偏心环空试算 · Flask + C++（确定性单线程求解）· Docker Compose 启动</span>
   </footer>

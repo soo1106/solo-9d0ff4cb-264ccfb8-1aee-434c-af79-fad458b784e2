@@ -373,3 +373,51 @@ input[type="range"].range::-moz-range-thumb {
   #profile-chart { height: 300px; }
   .badges { display: none; }
 }
+
+/* ---------------- 两段调温试算 ---------------- */
+.thermal-layout { margin-top: 4px; }
+.thermal-controls .card-title { margin-bottom: 6px; }
+.thermal-intro {
+  margin: 0 0 18px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.6;
+}
+.th-two-col .field-head { margin-bottom: 6px; }
+.th-two-col { margin-bottom: 14px; }
+.th-two-col .num-wrap input[type="number"] { width: 108px; }
+#th-compute-btn {
+  background: linear-gradient(120deg, #0f766e, #0891b2);
+  box-shadow: 0 8px 18px -8px rgba(15, 118, 110, .7);
+}
+#th-compute-btn:hover:not(:disabled) {
+  box-shadow: 0 12px 22px -8px rgba(15, 118, 110, .75);
+}
+.th-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kpi-heat {
+  background: linear-gradient(135deg, #134e4a, #0f766e);
+  border-color: #115e59;
+  color: #f0fdfa;
+}
+.kpi-heat .kpi-label { color: #99f6e4; }
+.kpi-heat .kpi-value { color: #ffffff; }
+.kpi-heat .kpi-sub { color: #99f6e4; }
+#th-chart { width: 100%; height: 360px; display: block; }
+.dot-heat { background: #0891b2; }
+.dot-interface { background: #7c3aed; }
+.dot-limit { background: #b91c1c; }
+.th-sample-btn { border-left-color: #0d9488; }
+.th-sample-btn:hover, .th-sample-btn.is-active {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  border-left-color: #0f766e;
+}
+.th-sample-btn .sample-name { color: #134e4a; }
+
+@media (max-width: 1180px) {
+  .th-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .th-kpi-grid { grid-template-columns: 1fr; }
+  #th-chart { height: 300px; }
+}

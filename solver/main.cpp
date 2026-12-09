@@ -471,6 +471,200 @@ static SolveResult solveCase(double e, double qTarget, int N) {
     return solveEccentric(e, qTarget, N);
 }
 
+// ===========================================================================
+// 两段调温试算（同心环空、充分发展层流、无轴向导热）
+//
+// 物理模型（无量纲）：
+//   * 环空: 外半径 R_OUT = 1，内半径 R_IN = 0.4，同心；
+//   * 轴向速度 u(r) 沿用同心充分发展层流解析剖面（由目标流量 Q 标定）；
+//   * 温度 T(r,z):  u(r) dT/dz = alpha * (1/r) d/dr(r dT/dr)，alpha = 0.01；
+//   * 内壁 r = R_IN 绝热（dT/dr = 0），外壁 r = R_OUT 恒温；
+//   * 入口 T = 0；忽略轴向导热；
+//   * 第一段长度 L1、外壁温度 Tw1；第二段长度 L2、外壁温度 Tw2；
+//     第一段末端的径向温度分布作为第二段入口条件。
+//
+// 数值方法：径向有限体积二阶离散（单元中心未知、外壁半格 Dirichlet、
+// 内壁零通量），轴向以固定步长推进：首步一阶隐式 Euler，其后二阶 BDF2，
+// 每步解一个三对角系统（Thomas 算法）。固定步长与固定遍历顺序保证确定性。
+// ===========================================================================
+static const double THERM_ALPHA = 0.01;
+static const double LEN_MIN = 0.01;
+static const double LEN_MAX = 50.0;
+static const double WALL_MIN = 0.0;
+static const double WALL_MAX = 1.0;
+static const double THERM_DZ_TARGET = 1e-3;  // 轴向推进目标步长
+
+struct ThermalResult {
+    bool ok = false;
+    string error;
+
+    double q = 1.0;
+    double L1 = 0.0, L2 = 0.0;
+    double Tw1 = 0.0, Tw2 = 0.0;
+    double limitT = 0.0;
+    int N = 0;
+
+    double meanFlow = 0.0;   // 流量加权均温
+    double meanArea = 0.0;   // 面积加权均温
+    double maxT = 0.0;
+    double fracAbove = 0.0;  // 超过上限的流量占比（流量加权）
+
+    int steps1 = 0, steps2 = 0, stepsTotal = 0;
+
+    vector<ProfilePoint> outlet;     // 出口径向温度（x=r, v=T）
+    vector<ProfilePoint> interfaceP; // 第一段末端径向温度
+};
+
+// 三对角求解（原地使用 cp/dp 工作区；输入 lo/di/up 与 rhs，输出 x）
+static bool thomasSolve(const vector<double> &lo, const vector<double> &di,
+                        const vector<double> &up, const vector<double> &rhs,
+                        vector<double> &x, vector<double> &cp,
+                        vector<double> &dp) {
+    const int n = static_cast<int>(di.size());
+    double den0 = di[0];
+    if (!(fabs(den0) > 1e-300) || !isfinite(den0)) return false;
+    cp[0] = up[0] / den0;
+    dp[0] = rhs[0] / den0;
+    for (int j = 1; j < n; ++j) {
+        double den = di[j] - lo[j] * cp[j - 1];
+        if (!(fabs(den) > 1e-300) || !isfinite(den)) return false;
+        cp[j] = up[j] / den;
+        dp[j] = (rhs[j] - lo[j] * dp[j - 1]) / den;
+    }
+    x[n - 1] = dp[n - 1];
+    for (int j = n - 2; j >= 0; --j) x[j] = dp[j] - cp[j] * x[j + 1];
+    return true;
+}
+
+// 在 [0, L] 上推进温度场；Tw 为该段外壁恒温。工作区在调用方复用。
+static bool marchThermalSegment(vector<double> &T, double L, double Tw,
+                                const vector<double> &u,
+                                const vector<double> &lo, const vector<double> &di,
+                                const vector<double> &up, const vector<double> &wall,
+                                double dzGuess, int &steps,
+                                vector<double> &Tprev, vector<double> &Tnew,
+                                vector<double> &rhs, vector<double> &alo,
+                                vector<double> &adi, vector<double> &aup,
+                                vector<double> &cp, vector<double> &dp) {
+    const int N = static_cast<int>(T.size());
+    if (L <= 0.0) { steps = 0; return true; }
+    steps = static_cast<int>(ceil(L / dzGuess - 1e-12));
+    if (steps < 1) steps = 1;
+    const double dz = L / steps;
+
+    bool havePrev = false;
+    for (int it = 0; it < steps; ++it) {
+        const double theta = havePrev ? 1.5 : 1.0;
+        for (int j = 0; j < N; ++j) {
+            if (havePrev) rhs[j] = 2.0 * T[j] - 0.5 * Tprev[j];
+            else rhs[j] = T[j];
+            const double c = THERM_ALPHA * dz / u[j];
+            rhs[j] += c * wall[j] * Tw;
+            alo[j] = (j > 0) ? -c * lo[j] : 0.0;
+            adi[j] = theta - c * di[j];
+            aup[j] = (j < N - 1) ? -c * up[j] : 0.0;
+        }
+        if (!thomasSolve(alo, adi, aup, rhs, Tnew, cp, dp)) return false;
+        // 轮换：Tprev <- 旧 T，T <- 新 T，Tnew <- 旧 Tprev
+        Tprev.swap(T);
+        T.swap(Tnew);
+        havePrev = true;
+    }
+    return true;
+}
+
+static ThermalResult solveThermal(double q, double L1, double L2,
+                                  double Tw1, double Tw2, double limitT, int N) {
+    ThermalResult R;
+    R.q = q; R.L1 = L1; R.L2 = L2;
+    R.Tw1 = Tw1; R.Tw2 = Tw2; R.limitT = limitT;
+    R.N = N;
+    R.ok = false;
+
+    const double hr = (R_OUT - R_IN) / N;
+    vector<double> rc(N), u(N), A(N);
+    const double logRatio = log(R_OUT / R_IN);
+    const double q1 = PI / 8.0 *
+        (pow(R_OUT, 4) - pow(R_IN, 4) -
+         pow(R_OUT * R_OUT - R_IN * R_IN, 2) / logRatio);
+    if (!(q1 > 0.0) || !isfinite(q1)) { R.error = "bad thermal velocity scale"; return R; }
+    const double G = q / q1;
+    for (int j = 0; j < N; ++j) {
+        rc[j] = R_IN + (j + 0.5) * hr;
+        u[j] = G / (4.0 * MU) *
+               (R_OUT * R_OUT - rc[j] * rc[j] -
+                (R_OUT * R_OUT - R_IN * R_IN) * log(R_OUT / rc[j]) / logRatio);
+        A[j] = (pow(R_IN + (j + 1) * hr, 2) - pow(R_IN + j * hr, 2)) / 2.0;
+    }
+
+    // 径向有限体积算子：lap(T)_j = lo T_{j-1} + di T_j + up T_{j+1} + wall Tw
+    vector<double> lo(N, 0.0), di(N, 0.0), up(N, 0.0), wall(N, 0.0);
+    for (int j = 0; j < N; ++j) {
+        const double rp = R_IN + (j + 1) * hr;
+        const double rm = R_IN + j * hr;
+        if (j == 0) {                           // 内壁绝热：零通量面
+            di[j] = -rp / (hr * hr * rc[j]);
+            up[j] = rp / (hr * hr * rc[j]);
+        } else if (j == N - 1) {                // 外壁 Dirichlet：半格
+            lo[j] = rm / (hr * hr * rc[j]);
+            di[j] = -(rm + 2.0 * R_OUT) / (hr * hr * rc[j]);
+            wall[j] = 2.0 * R_OUT / (hr * hr * rc[j]);
+        } else {
+            lo[j] = rm / (hr * hr * rc[j]);
+            di[j] = -(rm + rp) / (hr * hr * rc[j]);
+            up[j] = rp / (hr * hr * rc[j]);
+        }
+    }
+
+    const double total = L1 + L2;
+    R.stepsTotal = static_cast<int>(ceil(total / THERM_DZ_TARGET - 1e-12));
+    if (R.stepsTotal < 1) R.stepsTotal = 1;
+    const double dz = total / R.stepsTotal;
+
+    vector<double> T(N, 0.0), Tprev(N, 0.0), Tnew(N, 0.0);
+    vector<double> rhs(N, 0.0), alo(N, 0.0), adi(N, 0.0), aup(N, 0.0);
+    vector<double> cp(N, 0.0), dp(N, 0.0);
+
+    if (!marchThermalSegment(T, L1, Tw1, u, lo, di, up, wall, dz, R.steps1,
+                             Tprev, Tnew, rhs, alo, adi, aup, cp, dp)) {
+        R.error = "thermal solve failed (segment 1)"; return R;
+    }
+
+    R.interfaceP.resize(N);
+    for (int j = 0; j < N; ++j) R.interfaceP[j] = {rc[j], T[j]};
+
+    // 第二段以第一段末端为入口：重新从一阶隐式起步
+    Tprev.assign(N, 0.0);
+    if (!marchThermalSegment(T, L2, Tw2, u, lo, di, up, wall, dz, R.steps2,
+                             Tprev, Tnew, rhs, alo, adi, aup, cp, dp)) {
+        R.error = "thermal solve failed (segment 2)"; return R;
+    }
+
+    R.outlet.resize(N);
+    double massDen = 0.0, massNum = 0.0, areaDen = 0.0, areaNum = 0.0, overMass = 0.0;
+    R.maxT = T[0];
+    for (int j = 0; j < N; ++j) {
+        const double mass = A[j] * u[j];
+        massDen += mass;
+        massNum += mass * T[j];
+        areaDen += A[j];
+        areaNum += A[j] * T[j];
+        if (T[j] > limitT) overMass += mass;
+        if (T[j] > R.maxT) R.maxT = T[j];
+        R.outlet[j] = {rc[j], T[j]};
+        if (!isfinite(T[j])) { R.error = "thermal temperature not finite"; return R; }
+    }
+    if (!(massDen > 0.0) || !isfinite(massDen)) { R.error = "bad mass flow"; return R; }
+    R.meanFlow = massNum / massDen;
+    R.meanArea = areaNum / areaDen;
+    R.fracAbove = overMass / massDen;
+    if (!isfinite(R.meanFlow) || !isfinite(R.fracAbove)) {
+        R.error = "thermal statistics not finite"; return R;
+    }
+    R.ok = true;
+    return R;
+}
+
 // ---------------------------------------------------------------------------
 // JSON / 文本输出
 // ---------------------------------------------------------------------------
@@ -523,6 +717,67 @@ static string toJson(const SolveResult &R) {
       << ", \"right\": " << sideJson(R.right) << "}\n";
     o << "}\n";
     return o.str();
+}
+
+static string toJsonThermal(const ThermalResult &R) {
+    ostringstream o;
+    o << "{\n";
+    o << "  \"ok\": true,\n";
+    o << "  \"schema\": \"casing-flush-thermal/1\",\n";
+    o << "  \"inputs\": {\"flow\":" << num(R.q)
+      << ",\"length1\":" << num(R.L1)
+      << ",\"length2\":" << num(R.L2)
+      << ",\"wall1\":" << num(R.Tw1)
+      << ",\"wall2\":" << num(R.Tw2)
+      << ",\"limit\":" << num(R.limitT)
+      << ",\"grid\":" << R.N << "},\n";
+    o << "  \"physics\": {\"outer_radius\":" << num(R_OUT)
+      << ",\"inner_radius\":" << num(R_IN)
+      << ",\"thermal_diffusivity\":" << num(THERM_ALPHA)
+      << ",\"inner_wall\":\"adiabatic\""
+      << ",\"outer_wall\":\"isothermal\""
+      << ",\"axial_conduction\":false"
+      << ",\"method\":\"fv-radial-bdf2\"},\n";
+    o << "  \"outlet_mean_flow\": " << num(R.meanFlow) << ",\n";
+    o << "  \"outlet_mean_area\": " << num(R.meanArea) << ",\n";
+    o << "  \"max_temperature\": " << num(R.maxT) << ",\n";
+    o << "  \"limit_temperature\": " << num(R.limitT) << ",\n";
+    o << "  \"exceed_fraction\": " << num(R.fracAbove) << ",\n";
+    o << "  \"grid_info\": {\"n_radial\":" << R.N
+      << ",\"steps_segment1\":" << R.steps1
+      << ",\"steps_segment2\":" << R.steps2
+      << ",\"steps_total\":" << R.stepsTotal << "},\n";
+    o << "  \"interface_profile\": [";
+    for (size_t k = 0; k < R.interfaceP.size(); ++k) {
+        if (k) o << ",";
+        o << "{\"r\":" << num(R.interfaceP[k].x)
+          << ",\"T\":" << num(R.interfaceP[k].v) << "}";
+    }
+    o << "],\n";
+    o << "  \"outlet_profile\": [";
+    for (size_t k = 0; k < R.outlet.size(); ++k) {
+        if (k) o << ",";
+        o << "{\"r\":" << num(R.outlet[k].x)
+          << ",\"T\":" << num(R.outlet[k].v) << "}";
+    }
+    o << "]\n";
+    o << "}\n";
+    return o.str();
+}
+
+static void printHumanThermal(const ThermalResult &R) {
+    cout << fixed << setprecision(6);
+    cout << "=== 两段调温试算 (C++ 求解器) ===\n";
+    cout << "流量 Q = " << R.q << "  径向格数 N = " << R.N << "\n";
+    cout << "第一段 L1 = " << R.L1 << "  外壁 Tw1 = " << R.Tw1 << "\n";
+    cout << "第二段 L2 = " << R.L2 << "  外壁 Tw2 = " << R.Tw2 << "\n";
+    cout << "耐温上限 = " << R.limitT << "\n";
+    cout << "出口流量加权均温 = " << R.meanFlow << "\n";
+    cout << "出口面积加权均温 = " << R.meanArea << "\n";
+    cout << "出口最高温度     = " << R.maxT << "\n";
+    cout << "超过上限流量占比 = " << R.fracAbove << "\n";
+    cout << "轴向推进步数: 第一段 " << R.steps1 << "，第二段 " << R.steps2
+         << "（总 " << R.stepsTotal << "）\n";
 }
 
 static void printHuman(const SolveResult &R) {
@@ -658,6 +913,50 @@ static int runSelftest() {
     }
     check(same, "同进程重复求解 256 工况结果逐位一致");
 
+    // --- 两段调温自测：参考工况、网格一致性、极值上界、确定性 ---
+    cout << "\n== thermal selftest ==\n";
+    ThermalResult th128 = solveThermal(1.0, 2.0, 0.01, 1.0, 0.0, 0.7, 128);
+    ThermalResult th256 = solveThermal(1.0, 2.0, 0.01, 1.0, 0.0, 0.7, 256);
+    if (!th128.ok || !th256.ok) {
+        cout << "  [FAIL] thermal solve error: " << th128.error << " / " << th256.error << "\n";
+        ++failures;
+    } else {
+        cout << fixed << setprecision(8);
+        cout << "thermal N=128: mean_flow=" << th128.meanFlow
+             << " mean_area=" << th128.meanArea
+             << " exceed=" << th128.fracAbove << " maxT=" << th128.maxT << "\n";
+        cout << "thermal N=256: mean_flow=" << th256.meanFlow
+             << " mean_area=" << th256.meanArea
+             << " exceed=" << th256.fracAbove << " maxT=" << th256.maxT << "\n";
+        check(fabs(th128.meanFlow - 0.43665) <= 0.002,
+              "调温 N=128 流量加权均温与参考 0.43665 差 ≤ 0.002");
+        check(fabs(th128.fracAbove - 0.13363) <= 0.002,
+              "调温 N=128 超温占比与参考 0.13363 差 ≤ 0.002");
+        check(fabs(th256.meanFlow - 0.43665) <= 0.002,
+              "调温 N=256 流量加权均温与参考 0.43665 差 ≤ 0.002");
+        check(fabs(th256.fracAbove - 0.13363) <= 0.002,
+              "调温 N=256 超温占比与参考 0.13363 差 ≤ 0.002");
+        check(th128.fracAbove >= 0.0 && th128.fracAbove <= 1.0,
+              "调温超温占比在 [0, 1] 内");
+        check(th128.maxT <= 1.0 + 1e-9, "调温最高温度不超过外壁温度上界");
+
+        ThermalResult zero = solveThermal(1.0, 2.0, 0.01, 0.0, 0.0, 0.7, 128);
+        check(zero.ok && fabs(zero.meanFlow) < 1e-12 && zero.fracAbove == 0.0,
+              "调温两壁均为 0 时出口温度恒为 0");
+
+        ThermalResult again = solveThermal(1.0, 2.0, 0.01, 1.0, 0.0, 0.7, 128);
+        bool tsame = again.ok && again.meanFlow == th128.meanFlow &&
+                     again.fracAbove == th128.fracAbove &&
+                     again.outlet.size() == th128.outlet.size();
+        if (tsame) {
+            for (size_t k = 0; k < th128.outlet.size(); ++k) {
+                if (again.outlet[k].x != th128.outlet[k].x ||
+                    again.outlet[k].v != th128.outlet[k].v) { tsame = false; break; }
+            }
+        }
+        check(tsame, "调温同进程重复求解结果逐位一致");
+    }
+
     cout << (failures == 0 ? "SELFTEST_OK\n" : "SELFTEST_FAILED\n");
     return failures == 0 ? 0 : 1;
 }
@@ -667,17 +966,21 @@ static int runSelftest() {
 // ---------------------------------------------------------------------------
 static void printUsage(const char *prog) {
     cerr << "Usage:\n"
-         << "  " << prog << " --offset <e> --flow <Q> --grid <64|128|256 [--json]\n"
+         << "  " << prog << " --offset <e> --flow <Q> --grid <64|128|256> [--json]\n"
+         << "  " << prog << " --thermal --flow <Q> --length1 <L1> --length2 <L2>\n"
+         << "          --wall1 <Tw1> --wall2 <Tw2> --limit <Tmax> --grid <64|128|256> [--json]\n"
          << "  " << prog << " --selftest\n"
          << "  " << prog << " --help\n";
 }
 
 int main(int argc, char **argv) {
     vector<string> args(argv + 1, argv + argc);
-    bool wantJson = false, wantSelftest = false, wantHelp = false;
+    bool wantJson = false, wantSelftest = false, wantHelp = false, wantThermal = false;
     double e = 0.0, q = 0.0;
+    double L1 = 0.0, L2 = 0.0, Tw1 = 0.0, Tw2 = 0.0, limitT = 0.0;
     int N = 0;
     bool hasE = false, hasQ = false, hasN = false;
+    bool hasL1 = false, hasL2 = false, hasTw1 = false, hasTw2 = false, hasLimit = false;
 
     try {
         for (size_t k = 0; k < args.size(); ++k) {
@@ -689,9 +992,15 @@ int main(int argc, char **argv) {
             if (a == "--json") { wantJson = true; }
             else if (a == "--selftest") { wantSelftest = true; }
             else if (a == "--help" || a == "-h") { wantHelp = true; }
+            else if (a == "--thermal") { wantThermal = true; }
             else if (a == "--offset") { e = stod(nextValue(a)); hasE = true; }
             else if (a == "--flow") { q = stod(nextValue(a)); hasQ = true; }
             else if (a == "--grid") { N = stoi(nextValue(a)); hasN = true; }
+            else if (a == "--length1") { L1 = stod(nextValue(a)); hasL1 = true; }
+            else if (a == "--length2") { L2 = stod(nextValue(a)); hasL2 = true; }
+            else if (a == "--wall1") { Tw1 = stod(nextValue(a)); hasTw1 = true; }
+            else if (a == "--wall2") { Tw2 = stod(nextValue(a)); hasTw2 = true; }
+            else if (a == "--limit") { limitT = stod(nextValue(a)); hasLimit = true; }
             else { cerr << "unknown argument: " << a << "\n"; printUsage(argv[0]); return 2; }
         }
     } catch (const exception &ex) {
@@ -702,6 +1011,48 @@ int main(int argc, char **argv) {
 
     if (wantHelp) { printUsage(argv[0]); return 0; }
     if (wantSelftest) return runSelftest();
+
+    if (wantThermal) {
+        if (!hasQ || !hasL1 || !hasL2 || !hasTw1 || !hasTw2 || !hasLimit || !hasN) {
+            cerr << "error: thermal mode requires --flow, --length1, --length2, "
+                    "--wall1, --wall2, --limit and --grid\n";
+            printUsage(argv[0]);
+            return 2;
+        }
+        auto inRange = [](double v, double lo, double hi) {
+            return isfinite(v) && v >= lo && v <= hi;
+        };
+        if (!inRange(q, Q_MIN, Q_MAX)) {
+            cerr << "validation error: flow must be within [0.5, 2.0], got " << q << "\n";
+            return 2;
+        }
+        if (!inRange(L1, LEN_MIN, LEN_MAX) || !inRange(L2, LEN_MIN, LEN_MAX)) {
+            cerr << "validation error: length1/length2 must be within [0.01, 50], got "
+                 << L1 << " / " << L2 << "\n";
+            return 2;
+        }
+        if (!inRange(Tw1, WALL_MIN, WALL_MAX) || !inRange(Tw2, WALL_MIN, WALL_MAX)) {
+            cerr << "validation error: wall1/wall2 must be within [0, 1], got "
+                 << Tw1 << " / " << Tw2 << "\n";
+            return 2;
+        }
+        if (!inRange(limitT, WALL_MIN, WALL_MAX)) {
+            cerr << "validation error: limit must be within [0, 1], got " << limitT << "\n";
+            return 2;
+        }
+        if (N != 64 && N != 128 && N != 256) {
+            cerr << "validation error: grid must be one of 64, 128, 256, got " << N << "\n";
+            return 2;
+        }
+        ThermalResult TR = solveThermal(q, L1, L2, Tw1, Tw2, limitT, N);
+        if (!TR.ok) {
+            cerr << "solver error: " << TR.error << "\n";
+            return 1;
+        }
+        if (wantJson) cout << toJsonThermal(TR);
+        else printHumanThermal(TR);
+        return 0;
+    }
 
     if (!hasE || !hasQ || !hasN) {
         cerr << "error: --offset, --flow and --grid are required\n";

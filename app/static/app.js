@@ -536,9 +536,319 @@
         drawProfile(lastResult);
         drawGeometry(lastResult.inputs.offset);
       }
+      if (lastThermalResult) drawThermal(lastThermalResult);
     }, 120);
   });
 
+  // ===================== 两段调温试算 =====================
+  const TH_LIMITS = { flow: [0.5, 2], length: [0.01, 50], wall: [0, 1], grid: [64, 128, 256] };
+  const thFlowRange = $("th-flow-range");
+  const thFlowNumber = $("th-flow-number");
+  const thLen1 = $("th-len1-number");
+  const thLen2 = $("th-len2-number");
+  const thWall1 = $("th-wall1-number");
+  const thWall2 = $("th-wall2-number");
+  const thLimit = $("th-limit-number");
+  const thGridButtons = Array.from(document.querySelectorAll(".th-grid-btn"));
+  const thComputeBtn = $("th-compute-btn");
+  const thErrorBanner = $("th-error-banner");
+  const thSampleButtons = Array.from(document.querySelectorAll(".th-sample-btn"));
+  const thChartCanvas = $("th-chart");
+  const thChartEmpty = $("th-chart-empty");
+  let selectedThermalGrid = 128;
+  let lastThermalResult = null;
+
+  function thShowError(msg) {
+    thErrorBanner.textContent = msg;
+    thErrorBanner.hidden = false;
+  }
+  function thClearError() {
+    thErrorBanner.hidden = true;
+    thErrorBanner.textContent = "";
+  }
+  function thSetLoading(loading) {
+    thComputeBtn.disabled = loading;
+    thComputeBtn.classList.toggle("is-loading", loading);
+    thComputeBtn.querySelector(".btn-label").textContent =
+      loading ? "调温求解中…" : "开始调温试算";
+  }
+
+  function thMarkInvalid(el, bad) {
+    el.classList.toggle("invalid", Boolean(bad));
+  }
+
+  function thNum(el) {
+    const raw = el.value.trim();
+    if (raw === "") return NaN;
+    return Number(raw);
+  }
+
+  function collectThermalPayload() {
+    const fields = [
+      ["无量纲流量", thFlowNumber, TH_LIMITS.flow, "flow"],
+      ["第一段长度", thLen1, TH_LIMITS.length, "length1"],
+      ["第二段长度", thLen2, TH_LIMITS.length, "length2"],
+      ["第一段外壁恒温值", thWall1, TH_LIMITS.wall, "wall1"],
+      ["第二段外壁恒温值", thWall2, TH_LIMITS.wall, "wall2"],
+      ["耐温上限", thLimit, TH_LIMITS.wall, "limit"],
+    ];
+    const payload = { grid: selectedThermalGrid };
+    for (const [label, el, range, key] of fields) {
+      const v = thNum(el);
+      if (!Number.isFinite(v)) {
+        thMarkInvalid(el, true);
+        return { ok: false, error: `${label}必须是数字（允许范围 ${range[0]}～${range[1]}）。` };
+      }
+      if (v < range[0] || v > range[1]) {
+        thMarkInvalid(el, true);
+        return {
+          ok: false,
+          error: `${label}越界：${v} 不在 [${range[0]}, ${range[1]}] 内。越界不会求解；请改回合法值后重新试算。`,
+        };
+      }
+      thMarkInvalid(el, false);
+      payload[key] = v;
+    }
+    return { ok: true, payload };
+  }
+
+  thFlowRange.addEventListener("input", () => {
+    thFlowNumber.value = Number(thFlowRange.value).toFixed(2);
+    thMarkInvalid(thFlowNumber, false);
+  });
+  thFlowNumber.addEventListener("input", () => {
+    const v = Number(thFlowNumber.value);
+    if (Number.isFinite(v) && v >= 0.5 && v <= 2) thFlowRange.value = String(v);
+    thMarkInvalid(thFlowNumber, false);
+  });
+  [thFlowNumber, thLen1, thLen2, thWall1, thWall2, thLimit].forEach((el) => {
+    el.addEventListener("input", () => thMarkInvalid(el, false));
+    el.addEventListener("change", () => thSolve());
+  });
+  thFlowRange.addEventListener("change", () => thSolve());
+
+  thGridButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedThermalGrid = Number(btn.dataset.grid);
+      thGridButtons.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-checked", active ? "true" : "false");
+      });
+      thSolve();
+    });
+  });
+
+  function thFillFromButton(btn) {
+    thFlowNumber.value = Number(btn.dataset.flow).toFixed(2);
+    thFlowRange.value = String(btn.dataset.flow);
+    thLen1.value = String(Number(btn.dataset.length1));
+    thLen2.value = String(Number(btn.dataset.length2));
+    thWall1.value = String(Number(btn.dataset.wall1));
+    thWall2.value = String(Number(btn.dataset.wall2));
+    thLimit.value = String(Number(btn.dataset.limit));
+    [thFlowNumber, thLen1, thLen2, thWall1, thWall2, thLimit].forEach((el) =>
+      thMarkInvalid(el, false)
+    );
+    thSolve();
+  }
+
+  thSampleButtons.forEach((btn) => {
+    btn.addEventListener("click", () => thFillFromButton(btn));
+  });
+  thComputeBtn.addEventListener("click", () => thSolve());
+
+  function thMarkActiveSample(payload) {
+    thSampleButtons.forEach((b) => {
+      const match =
+        Number(b.dataset.flow) === payload.flow &&
+        Number(b.dataset.length1) === payload.length1 &&
+        Number(b.dataset.length2) === payload.length2 &&
+        Number(b.dataset.wall1) === payload.wall1 &&
+        Number(b.dataset.wall2) === payload.wall2 &&
+        Number(b.dataset.limit) === payload.limit;
+      b.classList.toggle("is-active", match);
+    });
+  }
+
+  async function thSolve() {
+    const checked = collectThermalPayload();
+    if (!checked.ok) {
+      thShowError(checked.error);
+      return;
+    }
+    thClearError();
+    thSetLoading(true);
+    try {
+      const resp = await fetch("/api/thermal/solve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(checked.payload),
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (_) { /* 非 JSON */ }
+      if (!resp.ok || !data || data.ok === false) {
+        thShowError((data && data.error) || `请求失败（HTTP ${resp.status}），请检查服务日志。`);
+        return;
+      }
+      lastThermalResult = data;
+      renderThermal(data);
+      thMarkActiveSample(checked.payload);
+    } catch (err) {
+      thShowError("无法连接试算服务：" + err.message + "。请确认已用 Docker Compose 启动网页。");
+    } finally {
+      thSetLoading(false);
+    }
+  }
+
+  function renderThermal(r) {
+    $("th-kpi-mean").textContent = f5(r.outlet_mean_flow);
+    $("th-kpi-mean-area").textContent = f5(r.outlet_mean_area);
+    $("th-kpi-over").textContent = (r.exceed_fraction * 100).toFixed(2) + "%";
+    $("th-kpi-limit").textContent = f5(r.limit_temperature);
+    $("th-kpi-max").textContent = f5(r.max_temperature);
+    $("th-kpi-steps").textContent = `${r.grid_info.steps_total} 步`;
+    $("th-kpi-solver").textContent =
+      `${r.grid_info.n_radial} 径向格 · 一维径向有限体积 + BDF2`;
+    thChartEmpty.style.display = "none";
+    drawThermal(r);
+  }
+
+  function drawThermal(r) {
+    const { ctx, w, h } = prepareCanvas(thChartCanvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const M = { l: 60, r: 22, t: 28, b: 48 };
+    const pw = w - M.l - M.r;
+    const ph = h - M.t - M.b;
+    const xMin = 0.4, xMax = 1.0;
+
+    let vMax = r.limit_temperature;
+    [r.outlet_profile, r.interface_profile].forEach((prof) =>
+      prof.forEach((p) => { if (p.T > vMax) vMax = p.T; })
+    );
+    vMax = Math.max(0.1, vMax * 1.15);
+    const yStep = niceStep(vMax / 5);
+    const yTop = Math.ceil(vMax / yStep) * yStep;
+
+    const X = (rr) => M.l + ((rr - xMin) / (xMax - xMin)) * pw;
+    const Y = (v) => M.t + ph - (Math.max(0, v) / yTop) * ph;
+
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let v = 0; v <= yTop + 1e-12; v += yStep) {
+      const y = Y(v);
+      ctx.strokeStyle = v === 0 ? "#94a3b8" : "#eef2f7";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(M.l, y); ctx.lineTo(w - M.r, y); ctx.stroke();
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(tickLabel(v), M.l - 8, y);
+    }
+
+    for (let rr = 0.4; rr <= 1.0001; rr += 0.1) {
+      const xx = X(rr);
+      ctx.strokeStyle = "#f1f5f9";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(xx, M.t); ctx.lineTo(xx, M.t + ph); ctx.stroke();
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let rr = 0.4; rr <= 1.0001; rr += 0.1) {
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(rr.toFixed(1), X(rr), M.t + ph + 8);
+    }
+
+    ctx.strokeStyle = "#334155";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(M.l, M.t); ctx.lineTo(M.l, M.t + ph);
+    ctx.lineTo(w - M.r, M.t + ph);
+    ctx.stroke();
+
+    ctx.fillStyle = "#334155";
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("径向坐标 r（外壁 = 1，内壁 = 0.4）", M.l + pw / 2, h - 16);
+    ctx.save();
+    ctx.translate(16, M.t + ph / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("温度 T（无量纲）", 0, 0);
+    ctx.restore();
+
+    // 上限参考线
+    if (isFinite(r.limit_temperature)) {
+      const yl = Y(r.limit_temperature);
+      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = "#b91c1c";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(M.l, yl); ctx.lineTo(w - M.r, yl); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#b91c1c";
+      ctx.font = "12px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText("耐温上限 " + f5(r.limit_temperature), M.l + 6, yl - 3);
+    }
+
+    const drawLine = (prof, color, width, fillAlpha) => {
+      if (!prof || !prof.length) return;
+      ctx.beginPath();
+      prof.forEach((p, i) => {
+        const px = X(p.r), py = Y(p.T);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      if (fillAlpha) {
+        ctx.lineTo(X(prof[prof.length - 1].r), Y(0));
+        ctx.lineTo(X(prof[0].r), Y(0));
+        ctx.closePath();
+        ctx.fillStyle = color + fillAlpha;
+        ctx.fill();
+        ctx.beginPath();
+        prof.forEach((p, i) => {
+          const px = X(p.r), py = Y(p.T);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.stroke();
+    };
+
+    drawLine(r.interface_profile, "#7c3aed", 1.6, "12");
+    drawLine(r.outlet_profile, "#0891b2", 2.6, "16");
+
+    // 出口峰值标记
+    if (r.outlet_profile && r.outlet_profile.length) {
+      let pk = r.outlet_profile[0];
+      r.outlet_profile.forEach((p) => { if (p.T > pk.T) pk = p; });
+      const px = X(pk.r), py = Y(pk.T);
+      ctx.beginPath();
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.fillStyle = "#facc15";
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#92400e";
+      ctx.stroke();
+      const label = "峰值 " + f5(pk.T) + " @ r=" + f5(pk.r);
+      const ly = Math.max(M.t + 12, py - 12);
+      ctx.font = "bold 12px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "rgba(255,255,255,.92)";
+      ctx.strokeText(label, px, ly);
+      ctx.fillStyle = "#0e7490";
+      ctx.fillText(label, px, ly);
+    }
+  }
+
   // 首次自动试算：同心 Q=1，默认 128 格
   solve();
+  // 首次调温试算：参考样例，默认 128 径向格
+  thSolve();
 })();

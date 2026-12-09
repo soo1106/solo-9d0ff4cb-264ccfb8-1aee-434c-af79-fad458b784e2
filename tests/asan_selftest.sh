@@ -81,6 +81,31 @@ run_case conc 0.0 128
 run_case right 0.45 256
 run_case left -0.45 256
 
+# 两段调温关键工况（参考工况、256 径向格）
+run_thermal_case() {
+    local tag="$1" attempt rc
+    for attempt in 1 2 3; do
+        echo "[asan]   thermal ${tag} attempt ${attempt}/3"
+        set +e
+        ASAN_OPTIONS="${ASAN_OPTIONS_COMMON}" timeout -s KILL 180 \
+            ./build/solver-asan --thermal --flow 1 --length1 2 --length2 0.01 \
+            --wall1 1 --wall2 0 --limit 0.7 --grid 256 --json \
+            > "build/asan-thermal-${tag}.json" 2> ".tmp/asan-thermal-${tag}.err"
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ] && [ ! -s ".tmp/asan-thermal-${tag}.err" ] \
+           && python3 -c "import json,sys; d=json.load(open('build/asan-thermal-${tag}.json')); sys.exit(0 if d.get('ok') else 1)" 2>/dev/null; then
+            echo "[asan]     thermal ${tag} OK"
+            return 0
+        fi
+        echo "[asan]     !! thermal ${tag} attempt ${attempt} failed rc=${rc}" >&2
+        head -5 ".tmp/asan-thermal-${tag}.err" >&2 || true
+        sleep 2
+    done
+    return 1
+}
+run_thermal_case ref
+
 python3 - <<'PY'
 import json
 for name, path, e in [("conc", "build/asan-conc.json", 0.0),
@@ -92,6 +117,13 @@ for name, path, e in [("conc", "build/asan-conc.json", 0.0),
     assert d["q_relative_error"] < 1e-10, (name, d["q_relative_error"])
     print(f"[asan] {name:5s} G={d['pressure_drop_per_length']:.10f} "
           f"qerr={d['q_relative_error']:.2e} iters={d['grid_info']['cg_iterations']}")
+
+d = json.load(open("build/asan-thermal-ref.json", encoding="utf-8"))
+assert d["ok"], "thermal"
+assert abs(d["outlet_mean_flow"] - 0.43665) <= 0.002, d["outlet_mean_flow"]
+assert abs(d["exceed_fraction"] - 0.13363) <= 0.002, d["exceed_fraction"]
+print(f"[asan] thermal mean_flow={d['outlet_mean_flow']:.8f} "
+      f"exceed={d['exceed_fraction']:.8f} steps={d['grid_info']['steps_total']}")
 print("ASAN_SCRIPT_OK")
 PY
 
